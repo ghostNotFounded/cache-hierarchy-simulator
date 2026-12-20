@@ -47,26 +47,24 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
 
     bool found = false;
     int cycles = 0;
-    for (auto& level : cacheLevels) {
-        uint32_t tempAddr = address;
+    size_t hitLevelIdx = 0;
 
-        int offsetBits = level.getBlockOffsetBits();
-        tempAddr >>= offsetBits;
-
-        int indexBits = level.getSetIndexBits();
-        uint32_t index = tempAddr & ((1ULL << indexBits) - 1);
-        tempAddr >>= indexBits;
-
-        int tagBits = 32 - offsetBits - indexBits;
-        uint32_t tag = tempAddr & ((1ULL << tagBits) - 1);
+    for (size_t i = 0; i < cacheLevels.size(); ++i) {
+        auto& level = cacheLevels[i];
+        uint32_t index = level.getSetIndex(address);
+        uint32_t tag = level.getTag(address);
 
         auto& set = level.getCache()[index];
         for (auto& block : set) {
             if (block.valid && block.tag == tag) {
                 found = true;
-                if (op == TraceOperation::WRITE) block.dirty = true;
-                if (level.getEvictionPolicy() == LRU) block.timestamp = 0;
-
+                hitLevelIdx = i;
+                if (op == TraceOperation::WRITE && !level.getWriteThrough()) {
+                    block.dirty = true;
+                }
+                if (level.getEvictionPolicy() == LRU) {
+                    block.timestamp = 0;
+                }
                 break;
             }
         }
@@ -75,19 +73,51 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
         if (found) break;
     }
 
-    if (!found) {
+    if (found) {
+        // If hit in a lower level (e.g. L2), promote to upper levels (L1 .. hitLevelIdx - 1)
+        if (hitLevelIdx > 0) {
+            CacheBlock promotedBlock = {
+                0,
+                op == TraceOperation::WRITE &&
+                    !cacheLevels[0].getWriteThrough(),
+                true,
+                0};
+            for (size_t i = 0; i < hitLevelIdx; ++i) {
+                cycles += setCacheBlock(static_cast<int>(i), address,
+                                        promotedBlock);
+            }
+        }
+
+        // If Write-Through and operation is WRITE, propagate write to Main Memory
+        if (op == TraceOperation::WRITE &&
+            cacheLevels[hitLevelIdx].getWriteThrough()) {
+            int bytesPerBlock = cacheLevels[hitLevelIdx].getBytesPerBlock();
+            cycles += (bytesPerBlock / 4) * processorCyclesForMM;
+        }
+    } else {
+        // MISS at all levels
+        bool writeAllocate = cacheLevels.front().getWriteAllocate();
         int bytesPerBlock = cacheLevels.front().getBytesPerBlock();
         int chunksToTransfer = bytesPerBlock / 4;
-        cycles += chunksToTransfer * processorCyclesForMM;
 
-        auto& level = cacheLevels.front();
-        uint32_t tag =
-            address >> (level.getBlockOffsetBits() + level.getSetIndexBits());
+        if (op == TraceOperation::READ || writeAllocate) {
+            // Fetch block from Main Memory into L1
+            cycles += chunksToTransfer * processorCyclesForMM;
 
-        CacheBlock block = {tag, op == TraceOperation::WRITE, true, 0};
+            bool isDirty = (op == TraceOperation::WRITE &&
+                            !cacheLevels.front().getWriteThrough());
+            CacheBlock block = {0, isDirty, true, 0};
 
-        bool evictedDirty = setCacheBlock(0, address, block);
-        if (evictedDirty) {
+            // Insert into L1
+            cycles += setCacheBlock(0, address, block);
+
+            // If WRITE and Write-Through, also add write to MM cycle cost
+            if (op == TraceOperation::WRITE &&
+                cacheLevels.front().getWriteThrough()) {
+                cycles += chunksToTransfer * processorCyclesForMM;
+            }
+        } else {
+            // Write Miss with No-Write-Allocate: write directly to MM, do not allocate in cache
             cycles += chunksToTransfer * processorCyclesForMM;
         }
     }
@@ -149,35 +179,57 @@ cacheLevel::cacheLevel(const toml::table& cacheConfig) {
         std::vector<CacheBlock>(blocksPerSet, {0, false, false, 0}));
 }
 
-bool cacheHierarchy::setCacheBlock(int cacheLevel, uint32_t address,
-                                   CacheBlock block) {
-    if (cacheLevel >= static_cast<int>(cacheLevels.size())) return block.dirty;
+int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
+                                  CacheBlock block) {
+    if (cacheLevelIdx >= static_cast<int>(cacheLevels.size())) {
+        if (block.dirty) {
+            int bytesPerBlock = cacheLevels.back().getBytesPerBlock();
+            int chunksToTransfer = bytesPerBlock / 4;
+            return chunksToTransfer * processorCyclesForMM;
+        }
+        return 0;
+    }
 
-    auto& level = cacheLevels[cacheLevel];
+    auto& level = cacheLevels[cacheLevelIdx];
+    uint32_t index = level.getSetIndex(address);
+    uint32_t tag = level.getTag(address);
 
-    int index = (address >> level.getBlockOffsetBits()) &
-                ((1ULL << level.getSetIndexBits()) - 1);
+    block.tag = tag;
+    block.timestamp = 0;
 
     auto& set = level.getCache()[index];
-    int oldestIdx = 0;
 
+    // Check if block already exists in this level
+    for (size_t i = 0; i < set.size(); ++i) {
+        if (set[i].valid && set[i].tag == tag) {
+            if (block.dirty) set[i].dirty = true;
+            if (level.getEvictionPolicy() == LRU) set[i].timestamp = 0;
+            return 0;
+        }
+    }
+
+    // Check for an empty slot
+    int oldestIdx = 0;
     for (size_t i = 0; i < set.size(); ++i) {
         if (!set[i].valid) {
             set[i] = block;
-            return false;
+            return 0;
         }
         if (set[i].timestamp > set[oldestIdx].timestamp) {
             oldestIdx = i;
         }
     }
 
-    auto& evictedBlock = set[oldestIdx];
-    uint32_t evictedAddress =
-        (evictedBlock.tag << (level.getSetIndexBits() +
-                              level.getBlockOffsetBits())) |
-        (index << level.getBlockOffsetBits());
+    // Eviction required
+    auto evictedBlock = set[oldestIdx];
+    uint32_t evictedAddress = level.getBlockBaseAddress(index, evictedBlock.tag);
 
     set[oldestIdx] = block;
 
-    return setCacheBlock(cacheLevel + 1, evictedAddress, evictedBlock);
+    int extraCycles = 0;
+    if (evictedBlock.dirty && !level.getWriteThrough()) {
+        extraCycles += setCacheBlock(cacheLevelIdx + 1, evictedAddress, evictedBlock);
+    }
+
+    return extraCycles;
 }

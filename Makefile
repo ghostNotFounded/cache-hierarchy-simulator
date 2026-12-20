@@ -1,4 +1,4 @@
-1CXX      := g++
+CXX      := g++
 CXXFLAGS := -Wall -Wextra --pedantic -std=c++20 -g
 SRC_DIR  := src
 INC_DIR  := include
@@ -19,7 +19,10 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
+test: $(TARGET)
+	@bash tests/run_tests.sh
+
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET)
 
-.PHONY: all clean
+.PHONY: all test clean

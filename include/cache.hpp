@@ -31,6 +31,18 @@ class cacheLevel {
     int getSetIndexBits() const { return setIndexBits; }
     int getTagBits() const { return tagBits; }
 
+    uint32_t getSetIndex(uint32_t address) const {
+        return (address >> blockOffsetBits) & ((1ULL << setIndexBits) - 1);
+    }
+
+    uint32_t getTag(uint32_t address) const {
+        return (address >> (blockOffsetBits + setIndexBits)) & ((1ULL << tagBits) - 1);
+    }
+
+    uint32_t getBlockBaseAddress(uint32_t setIndex, uint32_t tag) const {
+        return (tag << (setIndexBits + blockOffsetBits)) | (setIndex << blockOffsetBits);
+    }
+
     int getSetsInCache() const { return setsInCache; }
     int getBlocksPerSet() const { return blocksPerSet; }
     int getBytesPerBlock() const { return bytesPerBlock; }
@@ -65,7 +77,7 @@ class cacheHierarchy {
     cacheHierarchy(const toml::table& config);
     ~cacheHierarchy() = default;
 
-    bool setCacheBlock(int cacheLevel, uint32_t address, CacheBlock block);
+    int setCacheBlock(int cacheLevel, uint32_t address, CacheBlock block);
 
     void updateBlockTimestamps(int instructionsSinceLastAccess) {
         for (auto& level : cacheLevels) {
