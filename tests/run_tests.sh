@@ -75,6 +75,13 @@ EOF
     fi
 done
 
+printf "Testing %-25s ... " "lru_tie (exact LRU)"
+if $SIM -j -c tests/lru_tie.toml tests/lru_tie.trace | grep -q '"load_hits": 2,'; then
+    echo -e "\033[32m[PASS]\033[0m"; PASSED=$((PASSED + 1))
+else
+    echo -e "\033[31m[FAIL]\033[0m -> expected 2 hits for A B A C A in a 2-way set"; FAILED=$((FAILED + 1))
+fi
+
 echo "------------------------------------------"
 echo "Test Summary: $PASSED Passed, $FAILED Failed"
 if [ "$FAILED" -ne 0 ]; then

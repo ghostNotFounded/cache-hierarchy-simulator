@@ -1,0 +1,10 @@
+address_bits = 32
+[L1]
+level="L1"
+cycles=1
+sets_in_cache=1
+blocks_per_set=2
+bytes_per_block=16
+write_allocate=true
+write_through=false
+eviction="LRU"

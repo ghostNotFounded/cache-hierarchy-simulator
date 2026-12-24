@@ -43,7 +43,7 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
                                              int instructionsSinceLastAccess) {
     uint32_t address = std::stoull(addressStr, nullptr, 16);
 
-    updateBlockTimestamps(instructionsSinceLastAccess);
+    updateBlockTimestamps(instructionsSinceLastAccess + 1);
 
     bool found = false;
     int cycles = 0;
