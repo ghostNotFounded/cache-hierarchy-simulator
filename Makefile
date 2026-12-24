@@ -1,5 +1,5 @@
 CXX      := g++
-CXXFLAGS := -Wall -Wextra --pedantic -std=c++20 -g
+CXXFLAGS := -Wall -Wextra --pedantic -std=c++20 -O2 -g -MMD -MP
 SRC_DIR  := src
 INC_DIR  := include
 BUILD_DIR := build
@@ -18,6 +18,8 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
+
+-include $(OBJS:.o=.d)
 
 test: $(TARGET)
 	@bash tests/run_tests.sh
