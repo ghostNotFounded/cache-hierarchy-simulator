@@ -27,36 +27,33 @@ cacheHierarchy::cacheHierarchy(const toml::table& config) {
             throw std::runtime_error("Configuration Error [" + section +
                                      ".eviction]: OPT is only supported at L1.");
     }
+
+    if (auto* table = config["L1I"].as_table()) l1i = std::make_unique<cacheLevel>(*table);
 }
 
 void cacheHierarchy::addCacheLevel(const toml::table& cacheConfig) {
     cacheLevels.emplace_back(cacheConfig);
 }
 
-void cacheLevel::updateTimestamp(int instructionsSinceLastAccess) {
-    for (auto& set : cacheSets) {
-        for (auto& block : set) {
-            if (block.valid) {
-                block.timestamp += instructionsSinceLastAccess;
-            }
-        }
-    }
-}
-
 std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
                                              uint32_t address,
                                              int instructionsSinceLastAccess,
                                              const AccessCtx& accessCtx) {
+    (void)instructionsSinceLastAccess;
     ctx = accessCtx;
+    ++now;
 
-    updateBlockTimestamps(instructionsSinceLastAccess + 1);
+    path.clear();
+    path.push_back(op == TraceOperation::FETCH && l1i ? l1i.get() : &cacheLevels.front());
+    for (size_t i = 1; i < cacheLevels.size(); ++i) path.push_back(&cacheLevels[i]);
 
+    bool isWrite = op == TraceOperation::WRITE;
     bool found = false;
     int cycles = 0;
     size_t hitLevelIdx = 0;
 
-    for (size_t i = 0; i < cacheLevels.size(); ++i) {
-        auto& level = cacheLevels[i];
+    for (size_t i = 0; i < path.size(); ++i) {
+        auto& level = *path[i];
         uint32_t index = level.getSetIndex(address);
         uint32_t tag = level.getTag(address);
 
@@ -68,17 +65,18 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
             if (block.valid && block.tag == tag) {
                 found = true;
                 hitLevelIdx = i;
-                if (op == TraceOperation::WRITE && !level.getWriteThrough()) {
+                if (isWrite && !level.getWriteThrough()) {
                     block.dirty = true;
                 }
                 if (level.getEvictionPolicy() == LRU) {
-                    block.timestamp = 0;
+                    block.timestamp = now;
                 }
                 if (policy) policy->onHit(set, static_cast<int>(way), ctx);
                 break;
             }
         }
 
+        level.recordAccess(found);
         cycles += level.getCycles();
         if (found) break;
     }
@@ -86,12 +84,7 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
     if (found) {
         // If hit in a lower level (e.g. L2), promote to upper levels (L1 .. hitLevelIdx - 1)
         if (hitLevelIdx > 0) {
-            CacheBlock promotedBlock = {
-                0,
-                op == TraceOperation::WRITE &&
-                    !cacheLevels[0].getWriteThrough(),
-                true,
-                0};
+            CacheBlock promotedBlock = {0, isWrite && !path[0]->getWriteThrough(), true, 0};
             for (size_t i = 0; i < hitLevelIdx; ++i) {
                 cycles += setCacheBlock(static_cast<int>(i), address,
                                         promotedBlock);
@@ -99,31 +92,29 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
         }
 
         // If Write-Through and operation is WRITE, propagate write to Main Memory
-        if (op == TraceOperation::WRITE &&
-            cacheLevels[hitLevelIdx].getWriteThrough()) {
-            int bytesPerBlock = cacheLevels[hitLevelIdx].getBytesPerBlock();
+        if (isWrite && path[hitLevelIdx]->getWriteThrough()) {
+            int bytesPerBlock = path[hitLevelIdx]->getBytesPerBlock();
             cycles += (bytesPerBlock / 4) * processorCyclesForMM;
         }
     } else {
         // MISS at all levels
-        bool writeAllocate = cacheLevels.front().getWriteAllocate();
-        int bytesPerBlock = cacheLevels.front().getBytesPerBlock();
+        bool writeAllocate = path.front()->getWriteAllocate();
+        int bytesPerBlock = path.front()->getBytesPerBlock();
         int chunksToTransfer = bytesPerBlock / 4;
 
-        if (op == TraceOperation::READ || writeAllocate) {
-            // Fetch block from Main Memory into L1
+        if (!isWrite || writeAllocate) {
+            // Fetch block from Main Memory into every level (non-inclusive, fill on miss)
             cycles += chunksToTransfer * processorCyclesForMM;
 
-            bool isDirty = (op == TraceOperation::WRITE &&
-                            !cacheLevels.front().getWriteThrough());
-            CacheBlock block = {0, isDirty, true, 0};
+            for (size_t i = path.size(); i-- > 1;) {
+                cycles += setCacheBlock(static_cast<int>(i), address, {0, false, true, 0});
+            }
 
-            // Insert into L1
-            cycles += setCacheBlock(0, address, block);
+            bool isDirty = isWrite && !path.front()->getWriteThrough();
+            cycles += setCacheBlock(0, address, {0, isDirty, true, 0});
 
             // If WRITE and Write-Through, also add write to MM cycle cost
-            if (op == TraceOperation::WRITE &&
-                cacheLevels.front().getWriteThrough()) {
+            if (isWrite && path.front()->getWriteThrough()) {
                 cycles += chunksToTransfer * processorCyclesForMM;
             }
         } else {
@@ -132,12 +123,13 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
         }
     }
 
-    return {op == TraceOperation::READ,               // Load operation
-            op == TraceOperation::WRITE,              // Store operation
-            found && (op == TraceOperation::READ),    // Load hit
-            !found && (op == TraceOperation::READ),   // Load miss
-            found && (op == TraceOperation::WRITE),   // Store hit
-            !found && (op == TraceOperation::WRITE),  // Store miss
+    bool isRead = !isWrite;
+    return {isRead,              // Load operation (fetches count as loads)
+            isWrite,             // Store operation
+            found && isRead,     // Load hit
+            !found && isRead,    // Load miss
+            found && isWrite,    // Store hit
+            !found && isWrite,   // Store miss
             cycles};
 }
 
@@ -208,21 +200,21 @@ cacheLevel::cacheLevel(const toml::table& cacheConfig) {
 
 int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
                                   CacheBlock block) {
-    if (cacheLevelIdx >= static_cast<int>(cacheLevels.size())) {
+    if (cacheLevelIdx >= static_cast<int>(path.size())) {
         if (block.dirty) {
-            int bytesPerBlock = cacheLevels.back().getBytesPerBlock();
+            int bytesPerBlock = path.back()->getBytesPerBlock();
             int chunksToTransfer = bytesPerBlock / 4;
             return chunksToTransfer * processorCyclesForMM;
         }
         return 0;
     }
 
-    auto& level = cacheLevels[cacheLevelIdx];
+    auto& level = *path[cacheLevelIdx];
     uint32_t index = level.getSetIndex(address);
     uint32_t tag = level.getTag(address);
 
     block.tag = tag;
-    block.timestamp = 0;
+    block.timestamp = now;
 
     auto& set = level.getCache()[index];
 
@@ -230,13 +222,13 @@ int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
     for (size_t i = 0; i < set.size(); ++i) {
         if (set[i].valid && set[i].tag == tag) {
             if (block.dirty) set[i].dirty = true;
-            if (level.getEvictionPolicy() == LRU) set[i].timestamp = 0;
+            if (level.getEvictionPolicy() == LRU) set[i].timestamp = now;
             if (auto* p = level.getPolicy()) p->onHit(set, static_cast<int>(i), ctx);
             return 0;
         }
     }
 
-    // Check for an empty slot
+    // Check for an empty slot; otherwise LRU/FIFO evict the smallest timestamp
     int oldestIdx = 0;
     for (size_t i = 0; i < set.size(); ++i) {
         if (!set[i].valid) {
@@ -244,7 +236,7 @@ int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
             if (auto* p = level.getPolicy()) p->onFill(set, static_cast<int>(i), ctx);
             return 0;
         }
-        if (set[i].timestamp > set[oldestIdx].timestamp) {
+        if (set[i].timestamp < set[oldestIdx].timestamp) {
             oldestIdx = i;
         }
     }

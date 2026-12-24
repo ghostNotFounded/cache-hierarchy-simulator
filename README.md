@@ -4,7 +4,7 @@ A C++20 multi-level cache hierarchy simulator configured via TOML and driven by 
 
 ## Key Features
 
-- **Multi-Level Hierarchy Architecture**: Configurable $L1 \to L2 \to L3$ hierarchy parsed dynamically from TOML.
+- **Multi-Level Hierarchy Architecture**: Configurable $L1 \to L2 \to L3$ hierarchy parsed dynamically from TOML. An optional `[L1I]` section adds a separate instruction L1 that shares the lower levels. The hierarchy is non-inclusive: a memory miss fills every level, and dirty evictions write back to the next level.
 - **Trace-Driven Simulation**: Evaluates memory operation traces (Reads/Writes) with inter-instruction cycle tracking.
 - **Parametric Cache Geometry**: Configurable associativity (direct-mapped to $N$-way), set counts, block size (64B standard), and address bit widths.
 - **Flexible Write & Eviction Policies**: LRU, FIFO, SRRIP, SHiP-PC, Hawkeye and Belady's OPT replacement; Write-Back vs. Write-Through memory updates; Write-Allocate vs. No-Write-Allocate miss handling.
@@ -108,6 +108,7 @@ Trace lines consist of:
 
 - `L` / `l`: Load (Read)
 - `S` / `s`: Store (Write)
+- `I` / `i`: Instruction fetch. It goes to `[L1I]` when that section is configured, otherwise to `[L1]`, and is counted as a load
 
 An optional fourth field gives the hex PC of the instruction making the access. SHiP and Hawkeye use it as their predictor signature. When it's missing, the PC is 0 and those two policies can't tell instructions apart.
 
@@ -135,6 +136,7 @@ With low associativity, SHiP can get stuck. Its counters only go up on a hit, so
 ## Output Metrics
 
 The simulator reports:
+- Hits and misses for each level (`levels` in the JSON output). A level's accesses are the misses of the level above it
 - Total Loads & Stores
 - Load & Store Hit/Miss Breakdown
 - Overall Hit Rate & Miss Rate

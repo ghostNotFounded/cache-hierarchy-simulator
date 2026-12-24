@@ -58,6 +58,26 @@ check("ship/hawkeye protect working set (8-way)",
 hits = {p: run(scan_trace(3, 2), 1, 4, 16, p)[0] for p in ("ship", "hawkeye", "opt")}
 check("hawkeye protects working set (4-way)", hits["hawkeye"] > 0.98 * hits["opt"], hits)
 
+def run_cfg(cfg_text, lines):
+    with tempfile.TemporaryDirectory() as d:
+        cfg, trace = os.path.join(d, "c.toml"), os.path.join(d, "t.trace")
+        open(cfg, "w").write(cfg_text)
+        open(trace, "w").write("\n".join(lines) + "\n")
+        out = subprocess.run([SIM, "-j", "-c", cfg, trace], capture_output=True, text=True, check=True)
+        return {l["level"]: (l["hits"], l["misses"]) for l in json.loads(out.stdout)["levels"]}
+
+
+level = lambda name, sets, ways: (f'[{name}]\nlevel = "{name}"\ncycles = 1\nsets_in_cache = {sets}\n'
+                                  f'blocks_per_set = {ways}\nbytes_per_block = 16\nwrite_allocate = true\n'
+                                  f'write_through = false\neviction = "lru"\n')
+
+lv = run_cfg("address_bits = 32\n" + level("L1", 1, 1) + level("L2", 16, 4), seq(0, 1, 0, 1))
+check("clean L1 victims hit in L2", lv == {"L1": (0, 4), "L2": (2, 2)}, lv)
+
+lv = run_cfg("address_bits = 32\n" + level("L1I", 1, 1) + level("L1", 1, 1),
+             ["i 0x0 1", "l 0x10 1", "i 0x0 1", "l 0x10 1"])
+check("split L1I/L1D do not conflict", lv == {"L1I": (1, 1), "L1": (1, 1)}, lv)
+
 for trace in sorted(glob.glob("tests/*.trace")):
     for sets, ways, block in [(1, 2, 16), (16, 4, 32), (64, 8, 64)]:
         misses = {p: run(trace, sets, ways, block, p)[1] for p in POLICIES}

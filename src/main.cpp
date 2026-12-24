@@ -86,8 +86,15 @@ int main(int argc, char** argv) {
                   << "  \"hit_rate\": " << std::fixed << std::setprecision(6) << hitRate << ",\n"
                   << "  \"miss_rate\": " << std::fixed << std::setprecision(6) << missRate << ",\n"
                   << "  \"amat\": " << std::fixed << std::setprecision(4) << amat << ",\n"
-                  << "  \"total_cycles\": " << traceHandler.getTotalCycles() << "\n"
-                  << "}\n";
+                  << "  \"total_cycles\": " << traceHandler.getTotalCycles() << ",\n"
+                  << "  \"levels\": [";
+        auto levels = hierarchy->getAllLevels();
+        for (size_t i = 0; i < levels.size(); ++i) {
+            std::cout << (i ? ", " : "") << "{\"level\": \"" << levels[i]->getCacheLevel()
+                      << "\", \"hits\": " << levels[i]->getHits()
+                      << ", \"misses\": " << levels[i]->getMisses() << "}";
+        }
+        std::cout << "]\n}\n";
     } else {
         std::cout << "Total loads:      " << traceHandler.getTotalLoads() << "\n"
                   << "Total stores:     " << traceHandler.getTotalStores() << "\n\n"
@@ -99,6 +106,10 @@ int main(int argc, char** argv) {
                   << "Miss Rate:        " << missRate << "\n\n"
                   << "AMAT:             " << amat << "\n"
                   << "Total cycles:     " << traceHandler.getTotalCycles() << "\n";
+        for (auto* l : hierarchy->getAllLevels()) {
+            std::cout << l->getCacheLevel() << ": " << l->getHits() << " hits, "
+                      << l->getMisses() << " misses\n";
+        }
     }
 
     delete hierarchy;

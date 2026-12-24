@@ -17,7 +17,7 @@ struct CacheBlock {
     uint32_t tag;
     bool dirty;
     bool valid;
-    int timestamp;
+    uint64_t timestamp;
     uint8_t rrpv = 0;
     bool reused = false;
     uint32_t signature = 0;
@@ -30,8 +30,6 @@ class cacheLevel {
 
     std::string getCacheLevel() const { return level; };
     std::vector<std::vector<CacheBlock>>& getCache() { return cacheSets; };
-
-    void updateTimestamp(int instructionsSinceLastAccess);
 
     int getBlockOffsetBits() const { return blockOffsetBits; }
     int getSetIndexBits() const { return setIndexBits; }
@@ -61,6 +59,10 @@ class cacheLevel {
     evictionPolicies getEvictionPolicy() const { return eviction; }
     ReplacementPolicy* getPolicy() const { return policy.get(); }
 
+    void recordAccess(bool hit) { hit ? ++hits : ++misses; }
+    uint64_t getHits() const { return hits; }
+    uint64_t getMisses() const { return misses; }
+
    private:
     std::string level;
     std::vector<std::vector<CacheBlock>> cacheSets;
@@ -78,6 +80,8 @@ class cacheLevel {
     bool writeThrough;
     evictionPolicies eviction;
     std::unique_ptr<ReplacementPolicy> policy;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
 };
 
 class cacheHierarchy {
@@ -87,22 +91,31 @@ class cacheHierarchy {
 
     int setCacheBlock(int cacheLevel, uint32_t address, CacheBlock block);
 
-    void updateBlockTimestamps(int instructionsSinceLastAccess) {
-        for (auto& level : cacheLevels) {
-            level.updateTimestamp(instructionsSinceLastAccess);
-        }
-    }
-
     void addCacheLevel(const toml::table& cacheConfig);
     std::vector<int> handleTrace(TraceOperation op, uint32_t address,
                                  int instructionsSinceLastAccess, const AccessCtx& ctx);
-    bool needsFuture() const { return !cacheLevels.empty() && cacheLevels.front().getEvictionPolicy() == OPT; }
+    const cacheLevel& firstLevel(TraceOperation op) const {
+        return op == TraceOperation::FETCH && l1i ? *l1i : cacheLevels.front();
+    }
+    bool needsFuture() const {
+        return firstLevel(TraceOperation::READ).getEvictionPolicy() == OPT ||
+               firstLevel(TraceOperation::FETCH).getEvictionPolicy() == OPT;
+    }
 
     const std::vector<cacheLevel>& getCacheLevels() const {
         return cacheLevels;
     }
+    std::vector<const cacheLevel*> getAllLevels() const {
+        std::vector<const cacheLevel*> all;
+        if (l1i) all.push_back(l1i.get());
+        for (auto& l : cacheLevels) all.push_back(&l);
+        return all;
+    }
 
    private:
     std::vector<cacheLevel> cacheLevels;
+    std::unique_ptr<cacheLevel> l1i;
+    std::vector<cacheLevel*> path;
+    uint64_t now = 0;
     AccessCtx ctx;
 };

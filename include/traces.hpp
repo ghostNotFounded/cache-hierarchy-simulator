@@ -4,7 +4,7 @@
 #include <sstream>
 #include <string>
 
-enum class TraceOperation { READ, WRITE };
+enum class TraceOperation { READ, WRITE, FETCH };
 
 class TraceHandler {
    public:

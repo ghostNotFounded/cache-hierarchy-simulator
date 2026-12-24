@@ -46,6 +46,8 @@ void TraceHandler::readTraces() {
             opType = TraceOperation::READ;
         } else if (std::tolower(operation) == 's') {
             opType = TraceOperation::WRITE;
+        } else if (std::tolower(operation) == 'i') {
+            opType = TraceOperation::FETCH;
         } else {
             std::cerr << "Error: Invalid operation '" << operation
                       << "' in trace file.\n";
@@ -60,14 +62,15 @@ void TraceHandler::readTraces() {
 
     std::vector<uint64_t> nextUse;
     if (hierarchy->needsFuture()) {
-        int offsetBits = hierarchy->getCacheLevels().front().getBlockOffsetBits();
         nextUse.assign(records.size(), UINT64_MAX);
-        std::unordered_map<uint32_t, uint64_t> seen;
+        std::unordered_map<uint64_t, uint64_t> seen;
         for (size_t i = records.size(); i-- > 0;) {
-            uint32_t block = records[i].address >> offsetBits;
-            auto it = seen.find(block);
+            bool fetch = records[i].op == TraceOperation::FETCH;
+            int offsetBits = hierarchy->firstLevel(records[i].op).getBlockOffsetBits();
+            uint64_t key = (uint64_t{fetch} << 32) | (records[i].address >> offsetBits);
+            auto it = seen.find(key);
             if (it != seen.end()) nextUse[i] = it->second;
-            seen[block] = i;
+            seen[key] = i;
         }
     }
 
