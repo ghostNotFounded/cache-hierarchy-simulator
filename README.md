@@ -7,8 +7,8 @@ A C++20 multi-level cache hierarchy simulator configured via TOML and driven by 
 - **Multi-Level Hierarchy Architecture**: Configurable $L1 \to L2 \to L3$ hierarchy parsed dynamically from TOML.
 - **Trace-Driven Simulation**: Evaluates memory operation traces (Reads/Writes) with inter-instruction cycle tracking.
 - **Parametric Cache Geometry**: Configurable associativity (direct-mapped to $N$-way), set counts, block size (64B standard), and address bit widths.
-- **Flexible Write & Eviction Policies**: Full support for LRU and FIFO eviction policies, Write-Back vs. Write-Through memory updates, and Write-Allocate vs. No-Write-Allocate miss handling.
-- **Automated Testing Suite**: Built-in invariant verification test runner executed via `make test`.
+- **Flexible Write & Eviction Policies**: LRU, FIFO, SRRIP, SHiP-PC, Hawkeye and Belady's OPT replacement; Write-Back vs. Write-Through memory updates; Write-Allocate vs. No-Write-Allocate miss handling.
+- **Automated Testing Suite**: `make test` checks invariants on every trace, exact hit counts for LRU, OPT and SRRIP, scan resistance for SHiP and Hawkeye, and that OPT never misses more than any other policy.
 - **Parameter Sweeping & Visualization**: Python benchmarking script (`sweep.py`) for sweeping cache parameters, exporting CSV metrics, and plotting performance curves.
 
 ## Prerequisites
@@ -109,11 +109,28 @@ Trace lines consist of:
 - `L` / `l`: Load (Read)
 - `S` / `s`: Store (Write)
 
+An optional fourth field gives the hex PC of the instruction making the access. SHiP and Hawkeye use it as their predictor signature. When it's missing, the PC is 0 and those two policies can't tell instructions apart.
+
 Example:
 ```text
 L 0x10004 0
-S 0x10008 2
+S 0x10008 2 0x400120
 ```
+
+## Replacement Policies
+
+Set `eviction` in a level's config to one of:
+
+| Policy | Notes |
+| :--- | :--- |
+| `lru` | True LRU. Every access advances time by at least one, so ties never occur |
+| `fifo` | Evicts the line that was inserted first |
+| `srrip` | 2-bit RRIP: insert at RRPV 2, reset to 0 on a hit, evict at 3 |
+| `ship` | SHiP-PC on top of SRRIP: a table of 16K 3-bit counters indexed by a hash of the PC. Lines are inserted at RRPV 3 when their PC's counter is 0 |
+| `hawkeye` | OPTgen (history of 8× associativity) on up to 64 sampled sets trains an 8K-entry PC predictor. Lines predicted cache-averse are inserted at RRPV 7 |
+| `opt` | Belady's optimal policy (no bypass). It looks ahead in the trace, so it's only supported at L1 |
+
+With low associativity, SHiP can get stuck. Its counters only go up on a hit, so once a PC's counter reaches 0, its lines are inserted at "evict next", rarely hit, and the counter stays at 0. `tests/policy_tests.py` includes a 4-way case where this happens and Hawkeye doesn't.
 
 ## Output Metrics
 

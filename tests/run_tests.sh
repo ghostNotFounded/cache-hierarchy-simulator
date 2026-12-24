@@ -82,6 +82,8 @@ else
     echo -e "\033[31m[FAIL]\033[0m -> expected 2 hits for A B A C A in a 2-way set"; FAILED=$((FAILED + 1))
 fi
 
+if python3 tests/policy_tests.py; then PASSED=$((PASSED + 1)); else FAILED=$((FAILED + 1)); fi
+
 echo "------------------------------------------"
 echo "Test Summary: $PASSED Passed, $FAILED Failed"
 if [ "$FAILED" -ne 0 ]; then

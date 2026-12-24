@@ -3,6 +3,9 @@
 #include "cache.hpp"
 #include "globals.hpp"
 
+#include <unordered_map>
+#include <vector>
+
 TraceHandler::TraceHandler(const std::string& traceFile)
     : traceFile(traceFile) {}
 
@@ -14,14 +17,28 @@ void TraceHandler::readTraces() {
         exit(1);
     }
 
+    if (!hierarchy) {
+        std::cerr << "Error: Cache hierarchy is not initialized.\n";
+        exit(1);
+    }
+
+    struct Record {
+        TraceOperation op;
+        uint32_t address;
+        int instructionsSinceLastAccess;
+        uint32_t pc;
+    };
+    std::vector<Record> records;
+
     std::string line;
     while (std::getline(traceFileStream, line)) {
         char operation;
         std::string address;
         int instructionsSinceLastAccess;
+        std::string pc;
 
         std::istringstream iss(line);
-        iss >> operation >> address >> instructionsSinceLastAccess;
+        iss >> operation >> address >> instructionsSinceLastAccess >> pc;
 
         TraceOperation opType;
 
@@ -35,20 +52,37 @@ void TraceHandler::readTraces() {
             exit(1);
         }
 
-        if (hierarchy) {
-            std::vector<int> stats = hierarchy->handleTrace(
-                opType, address, instructionsSinceLastAccess);
+        records.push_back({opType,
+                           static_cast<uint32_t>(std::stoull(address, nullptr, 16)),
+                           instructionsSinceLastAccess,
+                           pc.empty() ? 0u : static_cast<uint32_t>(std::stoull(pc, nullptr, 16))});
+    }
 
-            totalLoads += stats[0];
-            totalStores += stats[1];
-            loadHits += stats[2];
-            loadMisses += stats[3];
-            storeHits += stats[4];
-            storeMisses += stats[5];
-            totalCycles += stats[6];
-        } else {
-            std::cerr << "Error: Cache hierarchy is not initialized.\n";
-            exit(1);
+    std::vector<uint64_t> nextUse;
+    if (hierarchy->needsFuture()) {
+        int offsetBits = hierarchy->getCacheLevels().front().getBlockOffsetBits();
+        nextUse.assign(records.size(), UINT64_MAX);
+        std::unordered_map<uint32_t, uint64_t> seen;
+        for (size_t i = records.size(); i-- > 0;) {
+            uint32_t block = records[i].address >> offsetBits;
+            auto it = seen.find(block);
+            if (it != seen.end()) nextUse[i] = it->second;
+            seen[block] = i;
         }
+    }
+
+    for (size_t i = 0; i < records.size(); ++i) {
+        const auto& r = records[i];
+        AccessCtx ctx{r.pc, nextUse.empty() ? UINT64_MAX : nextUse[i]};
+        std::vector<int> stats = hierarchy->handleTrace(
+            r.op, r.address, r.instructionsSinceLastAccess, ctx);
+
+        totalLoads += stats[0];
+        totalStores += stats[1];
+        loadHits += stats[2];
+        loadMisses += stats[3];
+        storeHits += stats[4];
+        storeMisses += stats[5];
+        totalCycles += stats[6];
     }
 }

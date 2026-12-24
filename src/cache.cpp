@@ -1,5 +1,7 @@
 #include "cache.hpp"
 
+#include <algorithm>
+
 cacheHierarchy::cacheHierarchy(const toml::table& config) {
     for (int levelNum = 1;; ++levelNum) {
         std::string section = "L" + std::to_string(levelNum);
@@ -21,6 +23,9 @@ cacheHierarchy::cacheHierarchy(const toml::table& config) {
         }
 
         addCacheLevel(*table);
+        if (levelNum > 1 && cacheLevels.back().getEvictionPolicy() == OPT)
+            throw std::runtime_error("Configuration Error [" + section +
+                                     ".eviction]: OPT is only supported at L1.");
     }
 }
 
@@ -39,9 +44,10 @@ void cacheLevel::updateTimestamp(int instructionsSinceLastAccess) {
 }
 
 std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
-                                             const std::string& addressStr,
-                                             int instructionsSinceLastAccess) {
-    uint32_t address = std::stoull(addressStr, nullptr, 16);
+                                             uint32_t address,
+                                             int instructionsSinceLastAccess,
+                                             const AccessCtx& accessCtx) {
+    ctx = accessCtx;
 
     updateBlockTimestamps(instructionsSinceLastAccess + 1);
 
@@ -55,7 +61,10 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
         uint32_t tag = level.getTag(address);
 
         auto& set = level.getCache()[index];
-        for (auto& block : set) {
+        auto* policy = level.getPolicy();
+        if (policy) policy->onAccess(index, address >> level.getBlockOffsetBits(), ctx);
+        for (size_t way = 0; way < set.size(); ++way) {
+            auto& block = set[way];
             if (block.valid && block.tag == tag) {
                 found = true;
                 hitLevelIdx = i;
@@ -65,6 +74,7 @@ std::vector<int> cacheHierarchy::handleTrace(TraceOperation op,
                 if (level.getEvictionPolicy() == LRU) {
                     block.timestamp = 0;
                 }
+                if (policy) policy->onHit(set, static_cast<int>(way), ctx);
                 break;
             }
         }
@@ -162,13 +172,22 @@ cacheLevel::cacheLevel(const toml::table& cacheConfig) {
 
     std::string evictionStr = cacheConfig["eviction"].value_or(std::string{});
 
-    if (evictionStr == "lru" || evictionStr == "LRU")
+    std::transform(evictionStr.begin(), evictionStr.end(), evictionStr.begin(), ::tolower);
+    if (evictionStr == "lru")
         eviction = LRU;
-    else if (evictionStr == "fifo" || evictionStr == "FIFO")
+    else if (evictionStr == "fifo")
         eviction = FIFO;
+    else if (evictionStr == "opt")
+        eviction = OPT;
+    else if (evictionStr == "srrip")
+        eviction = SRRIP;
+    else if (evictionStr == "ship")
+        eviction = SHIP;
+    else if (evictionStr == "hawkeye")
+        eviction = HAWKEYE;
     else
         throw std::runtime_error("Configuration Error [" + level +
-                                 ".eviction]: expected 'lru' or 'fifo'.");
+                                 ".eviction]: expected 'lru', 'fifo', 'opt', 'srrip', 'ship' or 'hawkeye'.");
 
     blockOffsetBits = log2(bytesPerBlock);
     setIndexBits = log2(setsInCache);
@@ -177,6 +196,14 @@ cacheLevel::cacheLevel(const toml::table& cacheConfig) {
     cacheSets = std::vector<std::vector<CacheBlock>>(
         setsInCache,
         std::vector<CacheBlock>(blocksPerSet, {0, false, false, 0}));
+
+    switch (eviction) {
+        case OPT: policy = std::make_unique<OptPolicy>(); break;
+        case SRRIP: policy = std::make_unique<SrripPolicy>(); break;
+        case SHIP: policy = std::make_unique<ShipPolicy>(); break;
+        case HAWKEYE: policy = std::make_unique<HawkeyePolicy>(setsInCache, blocksPerSet); break;
+        default: break;
+    }
 }
 
 int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
@@ -204,6 +231,7 @@ int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
         if (set[i].valid && set[i].tag == tag) {
             if (block.dirty) set[i].dirty = true;
             if (level.getEvictionPolicy() == LRU) set[i].timestamp = 0;
+            if (auto* p = level.getPolicy()) p->onHit(set, static_cast<int>(i), ctx);
             return 0;
         }
     }
@@ -213,6 +241,7 @@ int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
     for (size_t i = 0; i < set.size(); ++i) {
         if (!set[i].valid) {
             set[i] = block;
+            if (auto* p = level.getPolicy()) p->onFill(set, static_cast<int>(i), ctx);
             return 0;
         }
         if (set[i].timestamp > set[oldestIdx].timestamp) {
@@ -221,10 +250,16 @@ int cacheHierarchy::setCacheBlock(int cacheLevelIdx, uint32_t address,
     }
 
     // Eviction required
+    auto* policy = level.getPolicy();
+    if (policy) {
+        oldestIdx = policy->victim(set, ctx);
+        policy->onEvict(set, oldestIdx);
+    }
     auto evictedBlock = set[oldestIdx];
     uint32_t evictedAddress = level.getBlockBaseAddress(index, evictedBlock.tag);
 
     set[oldestIdx] = block;
+    if (policy) policy->onFill(set, oldestIdx, ctx);
 
     int extraCycles = 0;
     if (evictedBlock.dirty && !level.getWriteThrough()) {

@@ -2,20 +2,26 @@
 
 #include <bit>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <toml.hpp>
 #include <vector>
 
 #include "globals.hpp"
+#include "replacement.hpp"
 #include "traces.hpp"
 
-enum evictionPolicies { LRU, FIFO };
+enum evictionPolicies { LRU, FIFO, OPT, SRRIP, SHIP, HAWKEYE };
 
 struct CacheBlock {
     uint32_t tag;
     bool dirty;
     bool valid;
     int timestamp;
+    uint8_t rrpv = 0;
+    bool reused = false;
+    uint32_t signature = 0;
+    uint64_t nextUse = UINT64_MAX;
 };
 
 class cacheLevel {
@@ -53,6 +59,7 @@ class cacheLevel {
     int getCycles() const { return cycles; }
 
     evictionPolicies getEvictionPolicy() const { return eviction; }
+    ReplacementPolicy* getPolicy() const { return policy.get(); }
 
    private:
     std::string level;
@@ -70,6 +77,7 @@ class cacheLevel {
     bool writeAllocate;
     bool writeThrough;
     evictionPolicies eviction;
+    std::unique_ptr<ReplacementPolicy> policy;
 };
 
 class cacheHierarchy {
@@ -86,8 +94,9 @@ class cacheHierarchy {
     }
 
     void addCacheLevel(const toml::table& cacheConfig);
-    std::vector<int> handleTrace(TraceOperation op, const std::string& address,
-                                 int instructionsSinceLastAccess);
+    std::vector<int> handleTrace(TraceOperation op, uint32_t address,
+                                 int instructionsSinceLastAccess, const AccessCtx& ctx);
+    bool needsFuture() const { return !cacheLevels.empty() && cacheLevels.front().getEvictionPolicy() == OPT; }
 
     const std::vector<cacheLevel>& getCacheLevels() const {
         return cacheLevels;
@@ -95,4 +104,5 @@ class cacheHierarchy {
 
    private:
     std::vector<cacheLevel> cacheLevels;
+    AccessCtx ctx;
 };
