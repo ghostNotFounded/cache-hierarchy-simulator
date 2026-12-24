@@ -11,6 +11,29 @@ A C++20 multi-level cache hierarchy simulator configured via TOML and driven by 
 - **Automated Testing Suite**: `make test` checks invariants on every trace, exact hit counts for LRU, OPT and SRRIP, scan resistance for SHiP and Hawkeye, and that OPT never misses more than any other policy.
 - **Parameter Sweeping & Visualization**: Python benchmarking script (`sweep.py`) for sweeping cache parameters, exporting CSV metrics, and plotting performance curves.
 
+## Results
+
+### CoreMark on an RV32IM core
+
+The simulator was used to size the caches of a [5-stage RV32IM core](https://github.com/ghostNotFounded/RISC-V), driven by instruction and data traces dumped from CoreMark running on the RTL in Verilator (1.3M and 9.4M accesses). The full study is in that repo's README.
+
+| I + D L1s, 2-way, 32 B lines, 20-cycle memory | Workload | LRU | SRRIP | SHiP | Hawkeye | OPT |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| 1 KB + 1 KB | CoreMark 6K | 2.037 | 2.008 | 1.988 | **1.961** | 1.806 |
+| 2 KB + 2 KB | CoreMark 6K | 1.428 | 1.427 | 1.426 | **1.422** | 1.412 |
+| 4 KB + 4 KB | CoreMark 6K | 1.373 | 1.373 | 1.373 | **1.372** | 1.368 |
+
+Values are total CPI.
+
+- **Capacity matters more than policy.** At 2 KB the best policy (Hawkeye) removes 9% of misses, while doubling to 4 KB with LRU removes 75%.
+- **Hawkeye closes up to 52% of the LRU-to-OPT miss gap** on small 2-way caches. At the 4 KB design point every policy is within 0.01 CPI of LRU.
+- **L2:** a 16 KB L2 holds CoreMark's whole working set. 4 KB L1s alone match 2 KB L1s plus a 16 KB L2 within 0.7% CPI, using 8 KB instead of 20 KB of SRAM.
+- **At an 8 KB L2**, Hawkeye has 10-15% fewer misses than LRU, while SHiP is up to 64% worse because fetch PCs give it nothing to learn from.
+
+### gcc trace sweep
+
+`sweep_results.csv` sweeps L1 size (8-512 KB) and associativity (1-16 way) on `tests/gcc.trace` (516K accesses) with the default 512 KB L2. With the L2 behind it, AMAT stays between 11.57 and 11.74 cycles, so L1 geometry barely matters on this trace. Sweeps made before commit `5cf5347` showed much larger differences, because a bug filled only L1 on a miss.
+
 ## Prerequisites
 
 - C++20 compatible compiler (`g++` or `clang++`)
