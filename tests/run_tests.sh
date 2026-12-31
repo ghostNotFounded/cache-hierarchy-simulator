@@ -14,7 +14,7 @@ echo "=========================================="
 PASSED=0
 FAILED=0
 
-for tracefile in tests/*.trace; do
+for tracefile in tests/*.trace traces/*.trace; do
     if [ ! -f "$tracefile" ]; then continue; fi
     
     printf "Testing %-25s ... " "$tracefile"

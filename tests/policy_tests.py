@@ -78,7 +78,7 @@ lv = run_cfg("address_bits = 32\n" + level("L1I", 1, 1) + level("L1", 1, 1),
              ["i 0x0 1", "l 0x10 1", "i 0x0 1", "l 0x10 1"])
 check("split L1I/L1D do not conflict", lv == {"L1I": (1, 1), "L1": (1, 1)}, lv)
 
-for trace in sorted(glob.glob("tests/*.trace")):
+for trace in sorted(glob.glob("tests/*.trace") + glob.glob("traces/*.trace")):
     for sets, ways, block in [(1, 2, 16), (16, 4, 32), (64, 8, 64)]:
         misses = {p: run(trace, sets, ways, block, p)[1] for p in POLICIES}
         worse = [p for p in POLICIES if misses[p] < misses["opt"]]

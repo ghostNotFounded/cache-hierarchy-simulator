@@ -3,29 +3,23 @@
 #include "cache.hpp"
 #include "globals.hpp"
 
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
 TraceHandler::TraceHandler(const std::string& traceFile)
     : traceFile(traceFile) {}
 
-void TraceHandler::readTraces() {
+void TraceHandler::readTraces(cacheHierarchy& hierarchy) {
     std::ifstream traceFileStream(traceFile);
-    if (!traceFileStream.is_open()) {
-        std::cerr << "Error: Could not open trace file '" << traceFile
-                  << "'.\n";
-        exit(1);
-    }
-
-    if (!hierarchy) {
-        std::cerr << "Error: Cache hierarchy is not initialized.\n";
-        exit(1);
-    }
+    if (!traceFileStream.is_open())
+        throw std::runtime_error("Error: Could not open trace file '" + traceFile + "'.");
 
     struct Record {
         TraceOperation op;
         uint32_t address;
-        int instructionsSinceLastAccess;
         uint32_t pc;
     };
     std::vector<Record> records;
@@ -49,24 +43,22 @@ void TraceHandler::readTraces() {
         } else if (std::tolower(operation) == 'i') {
             opType = TraceOperation::FETCH;
         } else {
-            std::cerr << "Error: Invalid operation '" << operation
-                      << "' in trace file.\n";
-            exit(1);
+            throw std::runtime_error(std::string("Error: Invalid operation '") + operation +
+                                     "' in trace file.");
         }
 
         records.push_back({opType,
                            static_cast<uint32_t>(std::stoull(address, nullptr, 16)),
-                           instructionsSinceLastAccess,
                            pc.empty() ? 0u : static_cast<uint32_t>(std::stoull(pc, nullptr, 16))});
     }
 
     std::vector<uint64_t> nextUse;
-    if (hierarchy->needsFuture()) {
+    if (hierarchy.needsFuture()) {
         nextUse.assign(records.size(), UINT64_MAX);
         std::unordered_map<uint64_t, uint64_t> seen;
         for (size_t i = records.size(); i-- > 0;) {
             bool fetch = records[i].op == TraceOperation::FETCH;
-            int offsetBits = hierarchy->firstLevel(records[i].op).getBlockOffsetBits();
+            int offsetBits = hierarchy.firstLevel(records[i].op).getBlockOffsetBits();
             uint64_t key = (uint64_t{fetch} << 32) | (records[i].address >> offsetBits);
             auto it = seen.find(key);
             if (it != seen.end()) nextUse[i] = it->second;
@@ -77,8 +69,7 @@ void TraceHandler::readTraces() {
     for (size_t i = 0; i < records.size(); ++i) {
         const auto& r = records[i];
         AccessCtx ctx{r.pc, nextUse.empty() ? UINT64_MAX : nextUse[i]};
-        std::vector<int> stats = hierarchy->handleTrace(
-            r.op, r.address, r.instructionsSinceLastAccess, ctx);
+        std::vector<int> stats = hierarchy.handleTrace(r.op, r.address, ctx);
 
         totalLoads += stats[0];
         totalStores += stats[1];

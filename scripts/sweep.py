@@ -93,7 +93,7 @@ def run_sweep(trace_file, executable="./csim"):
     print("-" * 75)
     return results
 
-def export_csv(results, filename="sweep_results.csv"):
+def export_csv(results, filename="results/sweep_results.csv"):
     with open(filename, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["size_kb", "assoc", "sets", "hit_rate", "amat", "cycles"])
         writer.writeheader()
@@ -132,8 +132,8 @@ def generate_plots(results):
     plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.legend()
     plt.tight_layout()
-    plt.savefig("cache_sweep_hit_rate.png", dpi=300)
-    print("Saved plot to 'cache_sweep_hit_rate.png'.")
+    plt.savefig("results/cache_sweep_hit_rate.png", dpi=300)
+    print("Saved plot to 'results/cache_sweep_hit_rate.png'.")
 
     # Figure 2: AMAT vs Cache Size
     plt.figure(figsize=(10, 6))
@@ -149,13 +149,13 @@ def generate_plots(results):
     plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.legend()
     plt.tight_layout()
-    plt.savefig("cache_sweep_amat.png", dpi=300)
-    print("Saved plot to 'cache_sweep_amat.png'.")
+    plt.savefig("results/cache_sweep_amat.png", dpi=300)
+    print("Saved plot to 'results/cache_sweep_amat.png'.")
 
 def main():
     parser = argparse.ArgumentParser(description="Cache Hierarchy Parameter Sweeper")
     parser.add_argument("trace", nargs="?", default="tests/smoke.trace", help="Trace file to run (default: tests/smoke.trace)")
-    parser.add_argument("--csv", default="sweep_results.csv", help="CSV output filename")
+    parser.add_argument("--csv", default="results/sweep_results.csv", help="CSV output filename")
     args = parser.parse_args()
 
     results = run_sweep(args.trace)

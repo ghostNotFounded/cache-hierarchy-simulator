@@ -1,9 +1,9 @@
 #include <iomanip>
+#include <memory>
 #include "cache.hpp"
 #include "globals.hpp"
 #include "traces.hpp"
 
-cacheHierarchy* hierarchy = nullptr;
 int bitsInAddress = 0;
 
 void printUsage(const char* progName) {
@@ -47,28 +47,27 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::unique_ptr<cacheHierarchy> hierarchy;
+    TraceHandler traceHandler(traceFile);
     try {
         auto config = toml::parse_file(configFile);
         bitsInAddress = config["address_bits"].value_or(32);
 
-        hierarchy = new cacheHierarchy(config);
+        hierarchy = std::make_unique<cacheHierarchy>(config);
 
         if (!jsonOutput) {
             std::cout << "Successfully created "
                       << hierarchy->getCacheLevels().size() << " cache level(s).\n";
         }
-
+        traceHandler.readTraces(*hierarchy);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
     }
 
-    TraceHandler traceHandler(traceFile);
-    traceHandler.readTraces();
-
-    int totalOps = traceHandler.getTotalLoads() + traceHandler.getTotalStores();
-    int hits = traceHandler.getLoadHits() + traceHandler.getStoreHits();
-    int misses = traceHandler.getLoadMisses() + traceHandler.getStoreMisses();
+    uint64_t totalOps = traceHandler.getTotalLoads() + traceHandler.getTotalStores();
+    uint64_t hits = traceHandler.getLoadHits() + traceHandler.getStoreHits();
+    uint64_t misses = traceHandler.getLoadMisses() + traceHandler.getStoreMisses();
     double hitRate = totalOps > 0 ? static_cast<double>(hits) / totalOps : 0.0;
     double missRate = totalOps > 0 ? static_cast<double>(misses) / totalOps : 0.0;
     double amat = totalOps > 0 ? static_cast<double>(traceHandler.getTotalCycles()) / totalOps : 0.0;
@@ -112,7 +111,5 @@ int main(int argc, char** argv) {
         }
     }
 
-    delete hierarchy;
-    hierarchy = nullptr;
     return 0;
 }

@@ -92,8 +92,7 @@ class cacheHierarchy {
     int setCacheBlock(int cacheLevel, uint32_t address, CacheBlock block);
 
     void addCacheLevel(const toml::table& cacheConfig);
-    std::vector<int> handleTrace(TraceOperation op, uint32_t address,
-                                 int instructionsSinceLastAccess, const AccessCtx& ctx);
+    std::vector<int> handleTrace(TraceOperation op, uint32_t address, const AccessCtx& ctx);
     const cacheLevel& firstLevel(TraceOperation op) const {
         return op == TraceOperation::FETCH && l1i ? *l1i : cacheLevels.front();
     }
